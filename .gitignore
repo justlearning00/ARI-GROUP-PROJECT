@@ -1,0 +1,12 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Local virtual environments
+.venv/
+venv/
+
+# Traffic sign project local assets
+part3_traffic_signs/gtsrb/*
+!part3_traffic_signs/gtsrb/README.md
+part3_traffic_signs/artifacts/model.h5
