@@ -1,4 +1,3 @@
-
 import sys
 import copy
 from collections import deque
@@ -42,14 +41,14 @@ def load_staff(filepath: str) -> dict[str, set[int]]:
             for token in parts[1:]:
                 if token.isdigit():
                     day_num = int(token)
-                    if day_num != 0:          # 0 means "no leave"
+                    if day_num != 0:
                         leave_days.add(day_num)
             nurses[name] = leave_days
     return nurses
 
 
 
-# CSP CLASS  (Student 2 implements 2A; Student 3 implements 2B)
+# CSP CLASS
 
 class ShiftAISolver:
     """
@@ -92,9 +91,9 @@ class ShiftAISolver:
             x is a Night shift  →  y is the Morning shift of the next day.
         """
         arcs = []
-        for i, day in enumerate(DAYS[:-1]):          # no "next day" for Sunday
-            night_shift   = f"{day}_Night"
-            next_morning  = f"{DAYS[i + 1]}_Morning"
+        for i, day in enumerate(DAYS[:-1]):
+            night_shift  = f"{day}_Night"
+            next_morning = f"{DAYS[i + 1]}_Morning"
             arcs.append((night_shift, next_morning))
         return arcs
 
@@ -114,12 +113,10 @@ class ShiftAISolver:
         for shift in ALL_SHIFTS:
             day_name   = self._shift_day(shift)
             day_number = DAY_NUMBER[day_name]
-
             nurses_to_remove = set()
             for nurse in self.domains[shift]:
-                if day_number in self.nurses[nurse]:   # nurse is on leave
+                if day_number in self.nurses[nurse]:
                     nurses_to_remove.add(nurse)
-
             self.domains[shift] -= nurses_to_remove
 
     def revise(self, x: str, y: str) -> bool:
@@ -136,12 +133,8 @@ class ShiftAISolver:
         Returns True if at least one nurse was removed from domain(x).
         """
         revised = False
-
-        # Only the Night → next Morning arc carries a constraint.
-        # For other arc directions we do nothing (no constraint exists).
         if self._shift_type(x) != "Night":
             return False
-
         nurses_to_remove = set()
         for nurse in self.domains[x]:
             # Check: if we assign `nurse` to x, is there still a valid
@@ -152,7 +145,6 @@ class ShiftAISolver:
                 # No nurse left for y → this assignment is impossible
                 nurses_to_remove.add(nurse)
                 revised = True
-
         self.domains[x] -= nurses_to_remove
         return revised
 
@@ -200,26 +192,158 @@ class ShiftAISolver:
 
     def select_unassigned_variable(self, assignment: dict[str, str]) -> str | None:
         """
-        MRV heuristic: pick the unassigned shift with the fewest nurses
-        remaining in its (current) domain.
+        MRV heuristic: return the unassigned shift with the fewest valid
+        nurses remaining, given the current assignment.
 
-        *** TO BE IMPLEMENTED BY STUDENT 3 ***
+        We count valid nurses on-the-fly so the heuristic stays accurate
+        as the assignment grows — the pre-AC3 domain is a ceiling, not the
+        true remaining options.
         """
-        raise NotImplementedError("Student 3: implement select_unassigned_variable()")
+        # Pre-compute how many shifts each nurse has already been assigned
+        nurse_counts: dict[str, int] = {}
+        for nurse in assignment.values():
+            nurse_counts[nurse] = nurse_counts.get(nurse, 0) + 1
+
+        best_shift = None
+        best_count = float("inf")
+
+        for shift in ALL_SHIFTS:
+            if shift in assignment:
+                continue  # already filled
+
+            valid = 0
+            day, period = shift.rsplit("_", 1)
+
+            for nurse in self.domains[shift]:
+                # Higher-order: nurse must not have hit the 5-shift cap
+                if nurse_counts.get(nurse, 0) >= MAX_SHIFTS_PER_NURSE:
+                    continue
+
+                # Binary rest constraint (looking back):
+                # If this is a Morning shift, the nurse must not have worked
+                # the Night shift of the previous day
+                if period == "Morning":
+                    day_idx = DAYS.index(day)
+                    if day_idx > 0:
+                        prev_night = f"{DAYS[day_idx - 1]}_Night"
+                        if assignment.get(prev_night) == nurse:
+                            continue
+
+                # Binary rest constraint (looking forward):
+                # If this is a Night shift, the nurse must not already be
+                # assigned to the Morning shift of the next day
+                if period == "Night":
+                    day_idx = DAYS.index(day)
+                    if day_idx < len(DAYS) - 1:
+                        next_morning = f"{DAYS[day_idx + 1]}_Morning"
+                        if assignment.get(next_morning) == nurse:
+                            continue
+
+                valid += 1
+
+            if valid < best_count:
+                best_count = valid
+                best_shift = shift
+
+        return best_shift
 
     def backtrack(self, assignment: dict[str, str]) -> dict[str, str] | None:
         """
-        Recursive backtracking search.  Returns a complete, valid assignment
-        or None if no solution exists from the current state.
+        Recursive backtracking search with forward checking.
 
-        Must respect:
-          - Unary  : already pruned by enforce_node_consistency
-          - Binary : Night nurse ≠ next-Morning nurse
-          - Higher : nurse count in assignment ≤ MAX_SHIFTS_PER_NURSE
-
-        *** TO BE IMPLEMENTED BY STUDENT 3 ***
+        At each step:
+          1. Pick the next shift via MRV (select_unassigned_variable).
+          2. Try each nurse still in that shift's domain.
+          3. Before committing, verify all three constraint types.
+          4. Forward-check: after a tentative assignment, scan every other
+             unassigned shift — if any would have zero valid nurses, prune
+             immediately without going deeper.
+          5. Recurse; on failure, undo the assignment and try the next nurse.
         """
-        raise NotImplementedError("Student 3: implement backtrack()")
+        # Base case: every shift is filled → solution found
+        if len(assignment) == len(ALL_SHIFTS):
+            return assignment
+
+        shift = self.select_unassigned_variable(assignment)
+        if shift is None:
+            return None  # should not happen if domains are non-empty
+
+        # Build nurse usage counts for constraint checks
+        nurse_counts: dict[str, int] = {}
+        for nurse in assignment.values():
+            nurse_counts[nurse] = nurse_counts.get(nurse, 0) + 1
+
+        day, period = shift.rsplit("_", 1)
+        day_idx = DAYS.index(day)
+
+        for nurse in list(self.domains[shift]):
+
+            # ── Constraint checks before assignment ──────────────────
+
+            # Higher-order: 5-shift cap
+            if nurse_counts.get(nurse, 0) >= MAX_SHIFTS_PER_NURSE:
+                continue
+
+            # Binary rest — look back: Morning can't follow nurse's own Night
+            if period == "Morning" and day_idx > 0:
+                prev_night = f"{DAYS[day_idx - 1]}_Night"
+                if assignment.get(prev_night) == nurse:
+                    continue
+
+            # Binary rest — look forward: Night can't precede nurse's own Morning
+            if period == "Night" and day_idx < len(DAYS) - 1:
+                next_morning = f"{DAYS[day_idx + 1]}_Morning"
+                if assignment.get(next_morning) == nurse:
+                    continue
+
+            # ── Tentatively assign ────────────────────────────────────
+            assignment[shift] = nurse
+            nurse_counts[nurse] = nurse_counts.get(nurse, 0) + 1
+
+            # ── Forward checking ──────────────────────────────────────
+            # Check every other unassigned shift: if placing `nurse` here
+            # leaves zero valid candidates for any other shift, prune now.
+            pruned = False
+            for other in ALL_SHIFTS:
+                if other in assignment:
+                    continue
+
+                o_day, o_period = other.rsplit("_", 1)
+                o_day_idx = DAYS.index(o_day)
+                valid = 0
+
+                for candidate in self.domains[other]:
+                    # 5-shift cap
+                    if nurse_counts.get(candidate, 0) >= MAX_SHIFTS_PER_NURSE:
+                        continue
+                    # Rest — look back
+                    if o_period == "Morning" and o_day_idx > 0:
+                        prev_night = f"{DAYS[o_day_idx - 1]}_Night"
+                        if assignment.get(prev_night) == candidate:
+                            continue
+                    # Rest — look forward
+                    if o_period == "Night" and o_day_idx < len(DAYS) - 1:
+                        next_morning = f"{DAYS[o_day_idx + 1]}_Morning"
+                        if assignment.get(next_morning) == candidate:
+                            continue
+                    valid += 1
+
+                if valid == 0:
+                    pruned = True
+                    break
+
+            if not pruned:
+                result = self.backtrack(assignment)
+                if result is not None:
+                    return result  # solution found — propagate up
+
+            # ── Undo (backtrack) ──────────────────────────────────────
+            del assignment[shift]
+            nurse_counts[nurse] -= 1
+            if nurse_counts[nurse] == 0:
+                del nurse_counts[nurse]
+
+        return None  # no valid nurse worked for this shift in this branch
 
     
     # PUBLIC ENTRY POINT
@@ -233,11 +357,9 @@ class ShiftAISolver:
           3. backtrack                 (Student 3)
         """
         self.enforce_node_consistency()
-
         if not self.ac3():
             print("AC-3 detected no solution is possible.")
             return None
-
         print("Starting backtracking search...")
         return self.backtrack({})
 
@@ -256,7 +378,6 @@ def display_schedule(solution: dict[str, str], nurses: dict[str, set[int]]) -> N
             shift_var = f"{day}_{shift_type}"
             assigned  = solution.get(shift_var, "UNASSIGNED")
 
-            # Build leave notes for nurses who are off that day
             day_num    = DAY_NUMBER[day]
             off_nurses = [
                 n for n in nurses
@@ -297,7 +418,7 @@ def main():
     nurses = load_staff(staff_file)
     print(f"Data loaded: {len(nurses)} staff members available.")
 
-    solver  = ShiftAISolver(nurses)
+    solver   = ShiftAISolver(nurses)
     solution = solver.solve()
 
     if solution is None:
